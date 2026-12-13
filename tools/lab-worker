@@ -1,0 +1,64 @@
+#!/usr/bin/env bash
+# lab-worker — one job, one headless session, on the harness the model id names. The
+# default `[worker] command`, for every harness.
+#
+# `lab run` launches this under a watcher with the worker contract in the environment
+# (see tools/lab_campaign.py). The common part is here: pick the harness (tools/lab_harness.py:
+# LAB_WORKER_BACKEND, which `lab run` sets from the model id, or else the model id itself),
+# let its adapter refuse what it must never run with (a paid route, no CLI), render the
+# job card, run the harness's session script (tools/lab-session-claude or -pi)
+# for ONE session that leaves session.json in the common shape, then check the contract
+# mechanically: code/run.sh and the search predictions must exist. It never reads labels,
+# never spawns a second session, and exits non-zero when the contract is unmet so the loop
+# records the candidate as invalid instead of guessing. Lines it prints are tagged with the
+# harness's worker tag (`lab-worker:` for Claude Code, `lab-worker-pi:` for Pi).
+#
+# Exit codes: 0 contract met · 2 contract unmet (session ran) · 3 session failed to start
+set -uo pipefail
+
+: "${LAB_CANDIDATE_DIR:?lab-worker must be launched by lab run}"
+: "${LAB_JOB:?}" "${LAB_PREDICTIONS_OUT:?}"
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+LAB="$HERE/lab"
+ROOT="${LAB_ROOT:-$(cd "$HERE/.." && pwd)}"
+cd "$ROOT" || exit 3
+cid="$(basename "$LAB_CANDIDATE_DIR")"
+
+# The harness, and the adapter's job-time refusals; the refusal is printed, exit 3.
+dispatch="$(python3 "$HERE/lab_harness.py" worker)" || exit 3
+IFS=$'\t' read -r backend script tag model <<<"$dispatch"
+
+card="$("$LAB" job card "$LAB_CANDIDATE_DIR")" || { echo "$tag: no job card" >&2; exit 3; }
+export LAB_MODEL="$model" LAB_ROLE=worker LAB_WORKER_MODEL="$model" LAB_WORKER_BACKEND="$backend" \
+       LAB_WORKER_TAG="$tag"
+
+# One session (the session-script contract is in tools/lab_harness.py): 0 it ran, 125 it
+# ran and lab_process cleaned up live descendants, 3 it never started.
+"$HERE/$script" "$card"
+rc=$?
+case "$rc" in
+  0|125) ;;
+  3) exit 3;;
+  *) echo "$tag: $script exited $rc" >&2; exit 3;;
+esac
+
+# The contract, checked mechanically. A summary is owed even on failure.
+unmet=()
+[ "$rc" -ne 125 ] || unmet+=("CLI returned with live descendants (cleaned up; no late completion accepted)")
+[ -f "$LAB_CANDIDATE_DIR/code/run.sh" ]     || unmet+=("code/run.sh missing")
+[ -f "$LAB_PREDICTIONS_OUT" ]               || unmet+=("$(basename "$LAB_PREDICTIONS_OUT") missing")
+if [ ! -s "$LAB_CANDIDATE_DIR/summary.md" ]; then
+  {
+    echo "# $cid — no summary left by the worker"
+    echo
+    echo "Final session text (mechanically copied by $tag):"
+    echo
+    python3 -c 'import json,sys; r=json.load(open(sys.argv[1])); print((r.get("result") or r.get("error") or "")[:3000])' \
+      "$LAB_CANDIDATE_DIR/session.json" 2>/dev/null || echo "_none_"
+  } > "$LAB_CANDIDATE_DIR/summary.md"
+fi
+if [ "${#unmet[@]}" -gt 0 ]; then
+  echo "$tag: contract unmet: ${unmet[*]}" >&2
+  exit 2
+fi
+echo "$tag: contract met"

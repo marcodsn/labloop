@@ -1,0 +1,56 @@
+#!/usr/bin/env python3
+"""lab-stderr-prefix [PREFIX | --harness NAME] — copy stdin to stdout with every line prefixed
+`[claude stderr] `, or PREFIX, or the stderr prefix of harness NAME (tools/lab_harness.py).
+
+Used by each harness's session script (tools/lab-session-*) to echo the CLI's stderr into
+the job's watcher log, where `lab run`'s kill pattern (lab_campaign.session_kill_regex) is
+scoped to every harness's prefix.
+Unbuffered by design: a partial line is written the moment it arrives, so a
+usage-limit message printed without a trailing newline still reaches the watcher at
+once instead of waiting in a line buffer until the CLI prints something else.
+"""
+import os
+import sys
+
+PREFIX = b"[claude stderr] "
+
+
+def main() -> None:
+    if len(sys.argv) == 3 and sys.argv[1] == "--harness":
+        sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+        import lab_harness
+        prefix = lab_harness.get(sys.argv[2]).stderr_prefix.encode()
+    else:
+        prefix = sys.argv[1].encode() if len(sys.argv) > 1 else PREFIX
+    at_line_start = True
+    while True:
+        try:
+            chunk = os.read(0, 65536)
+        except InterruptedError:
+            continue
+        if not chunk:
+            return
+        out = bytearray()
+        for i, piece in enumerate(chunk.split(b"\n")):
+            if i:
+                out += b"\n"
+                at_line_start = True
+            if piece:
+                if at_line_start:
+                    out += prefix
+                out += piece
+                at_line_start = False
+        view = memoryview(out)
+        while view:
+            try:
+                n = os.write(1, view)
+            except BrokenPipeError:
+                return
+            view = view[n:]
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except KeyboardInterrupt:
+        sys.exit(130)

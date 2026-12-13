@@ -1,0 +1,41 @@
+# campaign.toml — fixed before the campaign starts (`lab run` refuses to resume
+# if this file changes). Validate with `tools/lab campaign check`.
+
+[campaign]
+id   = "REPLACE-ME"          # lowercase [a-z0-9-], 2-64 chars
+task = "task.md"                # task statement shown verbatim to workers
+
+[data]
+train     = "data/train"                # training data, readable by workers
+evaluator = "eval/score.py"             # `<evaluator> <predictions> <labels>` -> {"score": x, "n": k}
+baseline  = "bash eval/baseline.sh"     # trivial solution, always candidate c0000
+
+[data.search]                           # drives selection; labels stay hidden from workers
+inputs = "data/search"
+labels = "$LAB_PRIVATE/REPLACE-ME/search"
+
+[data.final]                            # read once, after the search stops
+inputs = "data/final"
+labels = "$LAB_PRIVATE/REPLACE-ME/final"
+
+[resources]
+gpus              = [0]                 # GPU indices, one job per GPU; [] means CPU-only
+max_parallel_jobs = 1                   # concurrent jobs (>= 1)
+gpu_hours_total   = 20                  # total GPU slot-lease hours; 0 = unlimited
+job_wall_clock    = "3h"                # per-job wall-clock limit enforced by `lab watch`
+stall_min         = 30                  # kill job with no output and no CPU for this many min; 0 = off
+worker_model      = "claude-sonnet-5"   # claude-<model> (Claude Code) or provider/model[:level] (Pi)
+
+[worker]
+command = "tools/lab-worker"            # dispatches each job to the harness named by its model id
+
+[stop]                                  # whichever limit is reached first ends the search
+max_candidates     = 60
+no_improvement_for = 12
+wall_clock         = "48h"
+
+[report]
+success_threshold = 0.85                # fixed before launch; compared against the final split
+higher_is_better  = true                # score direction for selection and the final claim
+
+# For optional sections and defaults, see templates/campaign.full.toml and docs/reference.md.

@@ -1,0 +1,78 @@
+#!/usr/bin/env bash
+# lab-session-pi CARD — one headless Pi (pi.dev) session. The Pi harness's session script
+# (tools/lab_pi.py), run by tools/lab-worker only, which has already checked the model is
+# a Pi id (`provider/model[:thinking]`) and `pi` is on PATH, and rendered CARD. The
+# session-script contract is in tools/lab_harness.py.
+#
+# The session's JSON event stream is kept beside the candidate (session.stream.jsonl) and
+# folded into session.json in the shape `claude -p` produces (tools/lab_pi.py convert), so
+# `lab run` reads every harness the same way. Pi's own session file is saved under
+# session-pi/ for `lab usage`, which this script records under .lab/sessions/ (Claude
+# sessions get theirs from the SessionStart hook).
+#
+# Pi is isolated at the command line, not by a private config: no auto-discovered
+# extensions, skills, prompt templates or themes, no project-local files, only the
+# lab's own extension (tools/pi/lab-worker.js: turn budget + the evidence guard).
+# Providers and models come from the operator's Pi configuration — a local llama.cpp
+# server (scripts/llm-server.sh) or any hosted API Pi can talk to.
+#
+# Exit codes: 0 the session ran · 125 it ran and left live descendants (cleaned up) ·
+# 3 no model turn ever completed (Pi exits 0 even then)
+set -uo pipefail
+
+: "${LAB_WORKER_TAG:?lab-session-pi is run by tools/lab-worker}"
+card="${1:?usage: lab-session-pi CARD}"
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+tag="$LAB_WORKER_TAG"
+model="$LAB_WORKER_MODEL"
+turns="${LAB_WORKER_MAX_TURNS:-40}"
+cid="$(basename "$LAB_CANDIDATE_DIR")"
+
+export PI_OFFLINE=1 PI_SKIP_VERSION_CHECK=1
+mkdir -p "$LAB_CANDIDATE_DIR/session-pi"
+echo "$tag: $cid ${LAB_OPERATOR:-?} model=$model max-turns=$turns"
+
+# One session. Events stream to session.stream.jsonl; stderr is kept in session.stderr
+# and echoed unbuffered under a `[pi stderr] ` prefix into the watcher's log, where
+# `lab run`'s kill pattern (a rate-limit message from a hosted provider) is scoped to
+# that prefix. Nothing the candidate's own run prints passes through Pi's stderr in
+# print mode.
+t0=$(date +%s%3N)
+python3 "$HERE/lab_process.py" pi -p --mode json \
+  --no-extensions --no-skills --no-prompt-templates --no-themes --no-approve \
+  -e "$HERE/pi/lab-worker.js" \
+  --session-dir "$LAB_CANDIDATE_DIR/session-pi" \
+  --model "$model" \
+  -- "$card" \
+  2>&1 > "$LAB_CANDIDATE_DIR/session.stream.jsonl" | tee "$LAB_CANDIDATE_DIR/session.stderr" | "$HERE/lab-stderr-prefix" --harness pi
+rc=${PIPESTATUS[0]}
+t1=$(date +%s%3N)
+python3 "$HERE/lab_pi.py" convert "$LAB_CANDIDATE_DIR/session.stream.jsonl" "$model" "$((t1 - t0))" \
+  > "$LAB_CANDIDATE_DIR/session.json" || echo "$tag: could not convert the stream" >&2
+
+started="$(python3 -c 'import json,sys; r=json.load(open(sys.argv[1])); print("yes" if r.get("session_started") else "no")' \
+           "$LAB_CANDIDATE_DIR/session.json" 2>/dev/null || echo no)"
+if [ "$started" != "yes" ] && [ "$rc" -ne 125 ]; then
+  echo "$tag: pi exited $rc without a completed model turn:" >&2
+  python3 -c 'import json,sys; r=json.load(open(sys.argv[1])); print(r.get("error") or r.get("stop_reason") or "no events")' \
+    "$LAB_CANDIDATE_DIR/session.json" 2>/dev/null >&2
+  tail -5 "$LAB_CANDIDATE_DIR/session.stderr" >&2
+  exit 3
+fi
+python3 - "$LAB_CANDIDATE_DIR/session.json" "$LAB_CANDIDATE_DIR" "$tag" <<'PY' || true
+import glob, json, os, sys, time
+r = json.load(open(sys.argv[1]))
+print(f"{sys.argv[3]}: session {r.get('session_id','?')} turns={r.get('num_turns','?')} "
+      f"ms={r.get('duration_ms','?')} model={r.get('provider')}/{r.get('model')} "
+      f"stop={r.get('stop_reason')} capped={r.get('turns_capped')} cost=${r.get('total_cost_usd')}")
+# the record `lab usage` reads (Claude sessions get theirs from the SessionStart hook)
+files = sorted(glob.glob(os.path.join(sys.argv[2], "session-pi", "**", "*.jsonl"), recursive=True))
+os.makedirs(os.path.join(".lab", "sessions"), exist_ok=True)
+sid = r.get("session_id") or f"pi-{os.path.basename(sys.argv[2])}"
+json.dump({"session_id": sid, "start_epoch": time.time() - (r.get("duration_ms") or 0) / 1000,
+           "role": "worker", "backend": "pi", "candidate_dir": sys.argv[2],
+           "transcript_path": files[-1] if files else ""},
+          open(os.path.join(".lab", "sessions", f"{sid}.json"), "w"))
+PY
+[ "$rc" -ne 125 ] || exit 125
+exit 0

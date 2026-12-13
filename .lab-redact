@@ -1,0 +1,8 @@
+# Environment variables whose values must never reach events, summaries or reports.
+# One name per line. `lab` replaces the value of each, wherever it appears, with [REDACTED].
+ANTHROPIC_API_KEY
+OPENAI_API_KEY
+HF_TOKEN
+HUGGING_FACE_HUB_TOKEN
+GITHUB_TOKEN
+WANDB_API_KEY

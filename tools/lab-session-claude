@@ -1,0 +1,61 @@
+#!/usr/bin/env bash
+# lab-session-claude CARD — one headless Claude Code session, on subscription login.
+# The Claude Code harness's session script (tools/lab_claude.py), run by tools/lab-worker
+# only, which has already refused a paid route or a missing `claude` and rendered CARD.
+# The session-script contract is in tools/lab_harness.py.
+#
+# `--output-format json` gives one result object (session_id, num_turns, duration, usage,
+# the final text): that is session.json, already in the common shape. The SessionStart
+# hook records the transcript path for `lab usage`.
+#
+# Exit codes: 0 the session ran · 125 it ran and left live descendants (cleaned up) ·
+# 3 it failed to produce a result
+set -uo pipefail
+
+: "${LAB_WORKER_TAG:?lab-session-claude is run by tools/lab-worker}"
+card="${1:?usage: lab-session-claude CARD}"
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+tag="$LAB_WORKER_TAG"
+model="$LAB_WORKER_MODEL"
+turns="${LAB_WORKER_MAX_TURNS:-40}"
+mode="${LAB_PERMISSION_MODE:-auto}"
+cid="$(basename "$LAB_CANDIDATE_DIR")"
+
+# Supported by the locally inspected Claude Code 2.1.269 binary: disables both
+# explicit tool backgrounding and automatic Bash backgrounding. The watcher is
+# still the wall-clock authority; these timeouts only keep a long Bash call inline.
+export CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1
+export BASH_DEFAULT_TIMEOUT_MS="$(python3 -c 'import os; print(max(1, int(float(os.environ.get("LAB_JOB_WALL_CLOCK_SEC", "600")) * 1000)))')"
+export BASH_MAX_TIMEOUT_MS="$BASH_DEFAULT_TIMEOUT_MS"
+echo "$tag: $cid ${LAB_OPERATOR:-?} model=$model max-turns=$turns mode=$mode"
+
+# The CLI's stderr is kept in session.stderr and ALSO echoed, unbuffered and under a
+# `[claude stderr]` prefix on every line (tools/lab-stderr-prefix), to this script's
+# stdout — the watcher's log. `lab run` launches the job with a kill pattern scoped to
+# that prefix, so a usage-limit message printed while the session keeps running
+# (retrying, waiting) ends the session at once and defers the job; a message without
+# a trailing newline reaches the log just the same. The candidate's own training output
+# never passes through the CLI's stderr in `-p` mode, so it cannot carry the prefix.
+python3 "$HERE/lab_process.py" claude -p "$card" \
+  --model "$model" \
+  --max-turns "$turns" \
+  --permission-mode "$mode" \
+  --output-format json \
+  2>&1 > "$LAB_CANDIDATE_DIR/session.json" | tee "$LAB_CANDIDATE_DIR/session.stderr" | "$HERE/lab-stderr-prefix" --harness claude
+rc=${PIPESTATUS[0]}
+if [ "$rc" -ne 0 ] && [ "$rc" -ne 125 ] && [ ! -s "$LAB_CANDIDATE_DIR/session.json" ]; then
+  echo "$tag: claude exited $rc before producing a result:" >&2
+  tail -5 "$LAB_CANDIDATE_DIR/session.stderr" >&2
+  exit 3
+fi
+python3 - "$LAB_CANDIDATE_DIR/session.json" "$tag" <<'PY' || true
+import json, sys
+try:
+    r = json.load(open(sys.argv[1]))
+except Exception as e:
+    print(f"{sys.argv[2]}: session.json unreadable: {e}"); sys.exit(0)
+print(f"{sys.argv[2]}: session {r.get('session_id','?')} turns={r.get('num_turns','?')} "
+      f"ms={r.get('duration_ms','?')} error={r.get('is_error', False)}")
+PY
+[ "$rc" -ne 125 ] || exit 125
+exit 0

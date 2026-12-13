@@ -1,0 +1,74 @@
+# campaign.full.toml — every section and key parsed by `tools/lab_config.py`; any
+# other key is refused by name. Required and common settings are active below;
+# optional settings are commented out with their parser defaults.
+# Validate any campaign file with `tools/lab campaign check`. See docs/reference.md.
+
+[campaign]
+id   = "REPLACE-ME"                  # required; lowercase [a-z0-9-], 2-64 chars
+task = "task.md"                        # required; task statement shown verbatim to workers
+# kind = "research"                     # default "research"
+
+[data]
+train     = "data/train"                # required; training data readable by workers
+evaluator = "eval/score.py"             # required; `<evaluator> <predictions> <labels>` -> {"score": x, "n": k}
+baseline  = "bash eval/baseline.sh"     # required; trivial solution, always candidate c0000
+
+[data.search]                           # required; drives selection, labels hidden from workers
+inputs = "data/search"
+labels = "$LAB_PRIVATE/REPLACE-ME/search"
+
+[data.final]                            # required; read once after the search stops
+inputs = "data/final"
+labels = "$LAB_PRIVATE/REPLACE-ME/final"
+
+# [eval]
+# user    = "labeval"                   # default unset; Unix user for sudo evaluation (docs/labeval.md)
+# timeout = "10m"                       # default "10m"; per-evaluation timeout
+
+[resources]
+gpus              = [0]                 # parser default []; GPU indices, [] = CPU-only
+max_parallel_jobs = 1                   # parser default len(gpus) or 1; must be >= 1
+# min_free_vram_mb = 0                  # default 0; >0 skips GPUs with less free VRAM (nvidia-smi)
+gpu_hours_total   = 20                  # parser default 0 (unlimited); counts as a stop condition when > 0
+job_wall_clock    = "3h"                # default "3h"; per-job wall-clock limit enforced by `lab watch`
+stall_min         = 30                  # parser default 0 (off); kill after N min with no output and no CPU
+worker_model      = "claude-sonnet-5"   # default "claude-sonnet-5"; claude-<model> (Claude Code) or provider/model[:level] (Pi)
+# worker_max_turns = 40                 # default 40; max agent turns per worker session (Claude Code, Pi)
+# usage_soft = 0.70                     # legacy fallback for [usage] soft (only when [usage] soft is unset)
+# usage_hard = 0.90                     # legacy fallback for [usage] hard (only when [usage] hard is unset)
+
+# [resources.worker_model_by_operator]  # default {}; per-operator override (never baseline)
+# draft     = "claude-opus-5"
+# improve   = "local/gpt-oss-20b"
+# crossover = "claude-sonnet-5"
+# debug     = "claude-sonnet-5"
+
+[worker]
+command = "tools/lab-worker"            # required; shell command run per non-baseline job
+
+# [selection]
+# temperature       = 0.3               # default 0.3; must be > 0 (lower = greedier rank selection)
+# crossover_p       = 0.15              # default 0.15; in [0, 1], draft_p + crossover_p <= 1
+# draft_p           = 0.0               # default 0.0; in [0, 1], drawn before crossover_p
+# initial_drafts    = 1                 # default 1; must be >= 1, opening drafts after baseline
+# max_debug_retries = 1                 # default 1; max debug depth per failed non-baseline candidate
+# seed              = 12345             # default derived from sha256(campaign.id)
+
+# [usage]
+# window           = "5h"               # default "5h"; rolling subscription usage window
+# window_budget    = 12.0               # default unset; > 0 list-price USD per window (required for pacing)
+# soft             = 0.70               # default 0.70; 0 < soft <= hard <= 1.0, pause dispatch
+# hard             = 0.90               # default 0.90; also kill and defer running worker sessions
+# session_cost     = 0.50               # default 0.50; reservation per running session until 3 have finished
+# retry            = "30m"              # default "30m"; backoff after a rate-limit message with no reset time
+# max_defers       = 3                  # default 3; deferrals before a job is dropped
+# rate_limit_regex = "(hit your (usage |session |weekly )?limit|usage limit|rate[ _-]?limit|limit (has been )?reached|out of (extra )?usage|\\b429\\b|too many requests|resets? (at|in) )"
+
+[stop]                                  # parser default unset; at least one stop key or gpu_hours_total > 0 required
+max_candidates     = 60
+no_improvement_for = 12
+wall_clock         = "48h"
+
+[report]
+success_threshold = 0.85                # required; fixed before launch, compared against the final split
+higher_is_better  = true                # default true; score direction

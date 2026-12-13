@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+# lab-worker-pi — tools/lab-worker on the Pi harness. Kept for a `[worker] command` or a
+# direct call that names it: `lab-worker` alone already runs a Pi model id
+# (`provider/model[:thinking]`) through Pi. The Pi session itself is tools/lab-session-pi;
+# a model id that is not Pi's is refused (exit 3), as before.
+#
+# Exit codes: 0 contract met · 2 contract unmet (session ran) · 3 session failed to start
+export LAB_WORKER_BACKEND=pi
+exec "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lab-worker" "$@"

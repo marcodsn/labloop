@@ -1,7 +1,3 @@
-<p align="center">
-  <img src="docs/assets/labloop-figure.webp" alt="Labloop's figure: the candidates of a campaign on a ring, and one leaving through the gate">
-</p>
-
 <h1>
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/assets/labloop-plate-dark.svg">
